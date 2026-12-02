@@ -1,0 +1,37 @@
+--- ctl/hci_conn.c	2026-11-06 01:39:04.000000000 +0000
++++ pat/hci_conn.c	2026-12-02 05:55:42.139116683 +0000
+@@ -26,6 +26,7 @@
+ /* Bluetooth HCI connection handling. */
+ 
+ #include <linux/export.h>
++#include <linux/moduleparam.h>
+ #include <linux/debugfs.h>
+ #include <linux/errqueue.h>
+ 
+@@ -498,6 +499,12 @@
+ 	return hci_setup_sync_conn(conn, handle);
+ }
+ 
++/* TEST quirk: off by default (stock behaviour). When on, every LE connection update sent by the host
++ * asks for 6 x 1.25 ms = 7.5 ms, whatever the peripheral asked for.
++ */
++static bool le_force_7_5ms;
++module_param(le_force_7_5ms, bool, 0644);
++
+ u8 hci_le_conn_update(struct hci_conn *conn, u16 min, u16 max, u16 latency,
+ 		      u16 to_multiplier)
+ {
+@@ -505,6 +512,13 @@
+ 	struct hci_conn_params *params;
+ 	struct hci_cp_le_conn_update cp;
+ 
++	if (le_force_7_5ms) {
++		bt_dev_info(hdev, "TEST quirk conn update: asked min %u max %u, using 6 (latency %u timeout %u)",
++			    min, max, latency, to_multiplier);
++		min = 6;
++		max = 6;
++	}
++
+ 	hci_dev_lock(hdev);
+ 
+ 	params = hci_conn_params_lookup(hdev, &conn->dst, conn->dst_type);

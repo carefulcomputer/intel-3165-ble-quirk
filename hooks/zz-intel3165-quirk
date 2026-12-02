@@ -1,0 +1,11 @@
+#!/bin/sh
+# Called by the linux-headers package after it installs the headers of kernel $1 (for example 7.0.0-45-generic).
+# Rebuilds and installs the module for that kernel in the background. It NEVER fails the package install:
+# on any problem the stock module simply stays for that kernel, and the reason is in the log.
+LOG=/var/log/intel-3165-ble-quirk.log
+V="$1"
+Q=/usr/local/lib/intel-3165-ble-quirk/intel3165-quirk
+echo "$(date '+%F %T') header hook for kernel $V: starting background build, log continues here" >> "$LOG"
+systemd-run --no-block --unit="intel3165-quirk-build" --description="Intel 3165 BLE quirk build for $V" \
+    /bin/sh -c "$Q build '$V' >> '$LOG' 2>&1 && $Q install '$V' >> '$LOG' 2>&1 && echo 'DONE: module installed for $V' >> '$LOG' || echo 'FAILED: the stock Bluetooth module stays for kernel $V' >> '$LOG'" >> "$LOG" 2>&1 || true
+exit 0

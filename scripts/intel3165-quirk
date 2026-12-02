@@ -1,0 +1,159 @@
+#!/bin/bash
+# intel3165-quirk: build, install and check the le_force_7_5ms Bluetooth module for one kernel.
+#   intel3165-quirk build   [KVER]                        build and check the module (needs docker, the kernel headers and network)
+#   intel3165-quirk install [KVER] [--module F --sha256 S]  (root) put the module in /lib/modules/KVER/updates and enable the switch
+#   intel3165-quirk live                                  (root) reload the Bluetooth modules now so the installed module is used without a reboot
+#   intel3165-quirk setup   [--live]                      (root) install this tool, the kernel upgrade hook, then build/install for the running kernel
+#   intel3165-quirk status                                show what is running and what is installed
+#   intel3165-quirk remove                                (root) remove the module and the switch (a reload or reboot then returns to stock)
+# Nothing here ever touches the stock module file. Removing the installed copy and running depmod always returns to stock.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+PREFIX=${QUIRK_PREFIX:-/usr/local/lib/intel-3165-ble-quirk}
+WORK=${QUIRK_WORK:-/var/lib/intel-3165-ble-quirk}
+CONF=/etc/modprobe.d/intel-3165-ble-quirk.conf
+HOOK=/etc/kernel/header_postinst.d/zz-intel3165-quirk
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+log() { echo "[$(date +%T)] $*"; }
+die() { echo "[$(date +%T)] STOPPED: $*" >&2; exit 3; }
+need_root() { [ "$(id -u)" = 0 ] || die "this command needs root (sudo)"; }
+
+cmd_build() {
+  local KVER=${1:-$(uname -r)} HDR
+  HDR=/usr/src/linux-headers-$KVER
+  command -v docker >/dev/null || die "docker not found"
+  [ -d "$HDR" ] || die "kernel headers for $KVER are not installed ($HDR)"
+  [ -f "/lib/modules/$KVER/kernel/net/bluetooth/bluetooth.ko.zst" ] || die "stock bluetooth module for $KVER not found"
+  local IMGVER SRCPKG B
+  IMGVER=$(dpkg-query -W -f='${Version}' "linux-image-$KVER" 2>/dev/null) || die "linux-image-$KVER is not installed"
+  SRCPKG=linux-source-${KVER%%-*}
+  B=$WORK/$KVER
+  rm -rf "$B"; mkdir -p "$B/dl" "$B/src"
+  log "kernel $KVER, package version $IMGVER, source package $SRCPKG"
+  ( cd "$B/dl" && apt-get download "$SRCPKG=$IMGVER" >/dev/null ) || die "source package $SRCPKG=$IMGVER is not available. The patch is only built against the exact source of the running kernel version"
+  dpkg-deb -x "$B"/dl/"$SRCPKG"_*.deb "$B/pkg"
+  python3 - "$B" "$SRCPKG" <<'PY'
+import sys, tarfile, glob
+b, pkg = sys.argv[1], sys.argv[2]
+t = tarfile.open(glob.glob(f"{b}/pkg/usr/src/{pkg}/{pkg}.tar.bz2")[0])
+n = 0
+for m in t:
+    p = m.name.split("/", 1)[1] if "/" in m.name else ""
+    if p.startswith("net/bluetooth/"):
+        m.name = p
+        t.extract(m, f"{b}/src")
+        n += 1
+if n < 50:
+    sys.exit(f"only {n} files extracted from the kernel source tarball, expected about 80")
+print("extracted", n, "files of net/bluetooth")
+PY
+  rm -rf "$B/pkg" "$B/dl"
+  cp "$PREFIX/patch/le-force-7_5ms.diff" "$B/le-force-7_5ms.diff" 2>/dev/null || cp "$HERE/../patch/le-force-7_5ms.diff" "$B/le-force-7_5ms.diff"
+  cp "$PREFIX/container-build.sh" "$B/container-build.sh" 2>/dev/null || cp "$HERE/container-build.sh" "$B/container-build.sh"
+  log "building in a throwaway ubuntu:resolute container (log: $B/build.log)"
+  docker run --rm --memory 1g --memory-swap 1g --cpus 2 -e KVER="$KVER" \
+    -v "$B":/in -v /usr/src:/usr/src:ro -v "/lib/modules/$KVER":"/lib/modules/$KVER":ro \
+    ubuntu:resolute bash /in/container-build.sh 2>&1 | tee "$B/build.log" | sed 's/^/  /' || true
+  [ -f "$B/out/bluetooth.ko" ] && grep -q "=== DONE" "$B/build.log" || die "the build did not finish, see $B/build.log"
+  log "built $B/out/bluetooth.ko, sha256 $(cut -d' ' -f1 "$B/out/SHA256")"
+}
+
+cmd_install() {
+  need_root
+  local KVER="" KO="" SHA=""
+  while [ $# -gt 0 ]; do case "$1" in --module) KO=$2; shift 2;; --sha256) SHA=$2; shift 2;; *) KVER=$1; shift;; esac; done
+  KVER=${KVER:-$(uname -r)}
+  if [ -z "$KO" ]; then KO=$WORK/$KVER/out/bluetooth.ko; SHA=$(cut -d' ' -f1 "$WORK/$KVER/out/SHA256" 2>/dev/null || true); fi
+  [ -f "$KO" ] || die "no module to install for $KVER ($KO). Run: intel3165-quirk build $KVER"
+  [ ${#SHA} = 64 ] || die "no sha256 to check the module against"
+  [ "$(sha256sum "$KO" | cut -d' ' -f1)" = "$SHA" ] || die "checksum of $KO does not match $SHA"
+  local vm_s vm_n tmp; vm_n=$(modinfo -F vermagic "$KO")
+  tmp=$(mktemp --suffix=.ko); zstd -dq -c "/lib/modules/$KVER/kernel/net/bluetooth/bluetooth.ko.zst" > "$tmp" || { rm -f "$tmp"; die "could not read the stock module"; }
+  vm_s=$(modinfo -F vermagic "$tmp"); rm -f "$tmp"
+  [ "$vm_s" = "$vm_n" ] || die "vermagic of the module ($vm_n) differs from the stock one ($vm_s)"
+  case "$vm_n" in "$KVER "*) ;; *) die "module vermagic '$vm_n' does not start with $KVER";; esac
+  install -D -m 644 -o root -g root "$KO" "/lib/modules/$KVER/updates/bluetooth.ko"
+  install -D -m 644 "$PREFIX/etc/intel-3165-ble-quirk.conf" "$CONF" 2>/dev/null || install -D -m 644 "$HERE/../etc/intel-3165-ble-quirk.conf" "$CONF"
+  depmod -a "$KVER"
+  local got; got=$(modinfo -k "$KVER" -n bluetooth)
+  if [ "$got" != "/lib/modules/$KVER/updates/bluetooth.ko" ]; then
+    rm -f "/lib/modules/$KVER/updates/bluetooth.ko"; depmod -a "$KVER"
+    die "depmod would load $got instead of the installed module. Installed copy removed again, stock is unchanged"
+  fi
+  log "installed for kernel $KVER: $got (sha256 $SHA), switch in $CONF"
+}
+
+cmd_live() {
+  need_root
+  local KVER; KVER=$(uname -r)
+  [ -f "/lib/modules/$KVER/updates/bluetooth.ko" ] || die "no installed module for the running kernel $KVER"
+  local want; want=$(modinfo -F srcversion "/lib/modules/$KVER/updates/bluetooth.ko")
+  powered() { timeout 5 bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; }
+  hci_wait() { local i; for i in $(seq 1 25); do powered && return 0; sleep 1; done; return 1; }
+  powered || die "hci0 is not powered now, so a later failure could not be told apart. Nothing changed"
+  revert() {  # go back to stock: remove the installed copy and the switch, reload
+    log "REVERT to the stock module"
+    rm -f "/lib/modules/$KVER/updates/bluetooth.ko" "$CONF"; depmod -a "$KVER"
+    systemctl stop bluetooth || true; modprobe -r btusb || true; unload || true; modprobe btusb || true; systemctl start bluetooth || true
+    hci_wait && log "stock module loaded, hci0 powered" || log "WARNING hci0 not powered after the revert, reboot is the fallback"
+  }
+  unload() { local m; for m in $(awk '$1=="bluetooth"{print $4}' /proc/modules | tr ',' ' '); do [ "$m" = "-" ] || rmmod "$m"; done; grep -q '^bluetooth ' /proc/modules && rmmod bluetooth; return 0; }
+  log "reloading the Bluetooth modules (bluetooth.service stops for a few seconds)"
+  systemctl stop bluetooth || die "could not stop bluetooth.service"
+  modprobe -r btusb || { systemctl start bluetooth; die "could not unload btusb"; }
+  unload || { modprobe btusb; systemctl start bluetooth; die "could not unload bluetooth (in use?)"; }
+  modprobe btusb || { revert; die "loading btusb failed, stock restored"; }
+  systemctl start bluetooth || { revert; die "starting bluetooth.service failed, stock restored"; }
+  hci_wait || { revert; die "hci0 did not come up with the new module, stock restored"; }
+  [ "$(cat /sys/module/bluetooth/srcversion)" = "$want" ] || { revert; die "the running module is not the installed one, stock restored"; }
+  [ "$(cat /sys/module/bluetooth/parameters/le_force_7_5ms 2>/dev/null)" = "Y" ] || { revert; die "the switch le_force_7_5ms is not on, stock restored"; }
+  log "PASS: patched module running, le_force_7_5ms=Y, hci0 powered"
+}
+
+cmd_setup() {
+  need_root
+  local live=""; [ "${1:-}" = "--live" ] && live=1
+  local KVER; KVER=$(uname -r)
+  install -d -m 755 "$PREFIX/patch" "$PREFIX/etc"
+  install -m 755 "$HERE/intel3165-quirk" "$PREFIX/intel3165-quirk"
+  install -m 755 "$HERE/container-build.sh" "$PREFIX/container-build.sh"
+  install -m 644 "$HERE/../patch/le-force-7_5ms.diff" "$PREFIX/patch/le-force-7_5ms.diff"
+  install -m 644 "$HERE/../etc/intel-3165-ble-quirk.conf" "$PREFIX/etc/intel-3165-ble-quirk.conf"
+  install -D -m 755 "$HERE/../hooks/zz-intel3165-quirk" "$HOOK"
+  log "tool installed in $PREFIX, kernel upgrade hook in $HOOK"
+  if [ ! -f "$WORK/$KVER/out/bluetooth.ko" ]; then cmd_build "$KVER"; fi
+  cmd_install "$KVER"
+  [ -z "$live" ] || cmd_live
+  cmd_status
+}
+
+cmd_status() {
+  local KVER; KVER=$(uname -r)
+  echo "running kernel:       $KVER"
+  echo "running srcversion:   $(cat /sys/module/bluetooth/srcversion 2>/dev/null || echo 'bluetooth not loaded')"
+  echo "switch (running):     $(cat /sys/module/bluetooth/parameters/le_force_7_5ms 2>/dev/null || echo 'not present, this is the stock module')"
+  echo "modprobe would load:  $(modinfo -k "$KVER" -n bluetooth 2>/dev/null)"
+  echo "installed for $KVER:  $([ -f /lib/modules/$KVER/updates/bluetooth.ko ] && echo yes || echo no)"
+  echo "switch config:        $([ -f $CONF ] && cat $CONF | grep -v '^#' || echo none)"
+  echo "upgrade hook:         $([ -x $HOOK ] && echo installed || echo missing)"
+  echo "other kernels with an installed module: $(ls /lib/modules/*/updates/bluetooth.ko 2>/dev/null | sed 's#/lib/modules/##; s#/updates.*##' | tr '\n' ' ')"
+  echo "last log lines:       $(tail -n 2 /var/log/intel-3165-ble-quirk.log 2>/dev/null | tr '\n' '|')"
+}
+
+cmd_remove() {
+  need_root
+  local f
+  for f in /lib/modules/*/updates/bluetooth.ko; do [ -f "$f" ] || continue; rm -f "$f"; depmod -a "$(echo "$f" | cut -d/ -f4)"; log "removed $f"; done
+  rm -f "$CONF" "$HOOK"
+  log "module copies, switch config and upgrade hook removed. Reboot (or reload btusb and bluetooth) to run the stock module"
+}
+
+case "${1:-}" in
+  build) shift; cmd_build "$@";;
+  install) shift; cmd_install "$@";;
+  live) cmd_live;;
+  setup) shift; cmd_setup "$@";;
+  status) cmd_status;;
+  remove) cmd_remove;;
+  *) sed -n '2,10p' "$0"; exit 2;;
+esac
