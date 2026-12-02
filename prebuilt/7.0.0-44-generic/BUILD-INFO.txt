@@ -1,0 +1,14 @@
+module=bluetooth.ko
+kernel_release=7.0.0-44-generic
+kernel_package_version=7.0.0-44.44
+architecture=x86_64
+vermagic=7.0.0-44-generic SMP preempt mod_unload modversions
+srcversion=94C779356D6BD408694FC7D
+sha256=b5a90ce605bf16ab8a3742da8426e475c094ebc3c836b575cf4d409572c6efdf
+built_from=Ubuntu linux-source-7.0.0 version 7.0.0-44.44 (net/bluetooth) plus patch/le-force-7_5ms.diff (sha256 01b6962b9a67a4408e1dcc1accec5b6ed6577d1128afce1f8e4f002412c8f4b3)
+compiler=gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, inside an ubuntu:resolute container
+built=2026-12-02 (UTC)
+abi_checks=same vermagic, same 94 export CRCs, all 279 import CRCs match the stock module
+signed=no. The module is unsigned, so it does not load while Secure Boot is on
+reproduce=scripts/intel3165-quirk build 7.0.0-44-generic (gives the same sha256)
+license=GPL-2.0-only

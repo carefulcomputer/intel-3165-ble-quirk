@@ -2,7 +2,7 @@
 
 Workaround for Bluetooth Low Energy (BLE) receive stalls on the **Intel Wireless 3165** (Bluetooth USB ID **8087:0a2a**) under Linux and BlueZ.
 
-It is a small, switchable kernel patch. Without it, the adapter stops delivering received data from Bluetooth Low Energy devices that send bursts of notifications, and only a reset brings it back. With the workaround on, the same reads ran 30 of 30 times in a row with no stall.
+It is a small, switchable kernel patch, and a ready-made module with its checksum is included for Ubuntu kernel 7.0.0-44-generic (see Install). Without it, the adapter stops delivering received data from Bluetooth Low Energy devices that send bursts of notifications, and only a reset brings it back. With the workaround on, the same reads ran 30 of 30 times in a row with no stall.
 
 This is a test-grade workaround for one person's setup. It is not an upstream kernel patch, and it has only been tried with the hardware listed below.
 
@@ -71,28 +71,59 @@ Only the one module is replaced. The stock file is never touched. The replacemen
 - Any other kernel, adapter or firmware.
 - Holds longer than 12 minutes.
 
-## Requirements
+## Install
+
+There are two ways. Use option A if your machine matches the prebuilt module exactly, otherwise use option B.
+
+### Option A: install the prebuilt module (no Docker, no compiler)
+
+The repository ships a ready module in [`prebuilt/7.0.0-44-generic/`](prebuilt/7.0.0-44-generic/), with its SHA-256 in `SHA256` and the build details in `BUILD-INFO.txt`.
+
+**It only works if all of these are true:**
+
+- **Kernel:** Ubuntu with the stock kernel `7.0.0-44-generic`, Ubuntu package version `7.0.0-44.44`. Check with `uname -r` and `dpkg-query -W -f='${Version}\n' linux-image-$(uname -r)`. A kernel module only loads on the exact kernel it was built for, so it will not work on any other kernel, not even a newer build of the same 7.0.0 series.
+- **Architecture:** 64-bit x86 (`uname -m` prints `x86_64`).
+- **Secure Boot is off:** check with `mokutil --sb-state`. The module is not signed, so the kernel refuses to load it while Secure Boot is on.
+- **Hardware:** the Intel Wireless 3165 described above.
+- **Root** for the install.
+
+Check that it fits (no root needed), then install:
+
+```bash
+git clone https://github.com/carefulcomputer/intel-3165-ble-quirk && cd intel-3165-ble-quirk
+scripts/intel3165-quirk verify-prebuilt                  # says exactly why it does not fit, if it does not
+( cd prebuilt/7.0.0-44-generic && sha256sum -c SHA256 )  # the checksum on its own
+sudo scripts/intel3165-quirk setup --prebuilt --live
+```
+
+`setup --prebuilt` runs the same fit check first and refuses to continue if anything differs. Everything after that is the same as for a self-built module (see "Safety checks" below).
+
+**What the binary is.** It was built by this repository's own build script from Ubuntu's `linux-source-7.0.0` version `7.0.0-44.44` plus [patch/le-force-7_5ms.diff](patch/le-force-7_5ms.diff), inside an `ubuntu:resolute` container with gcc 15.2.0. Running `scripts/intel3165-quirk build` on a matching machine produces a file with the same SHA-256. The corresponding source under the GPL is that Ubuntu source package (`apt-get download linux-source-7.0.0=7.0.0-44.44`) with the patch applied.
+
+**A word of caution.** A kernel module runs with full privileges. The checksum only proves the file is the one published here, not that it is safe. If you do not want to run a binary from a stranger, use option B and compare the SHA-256 you get with the one in `SHA256`.
+
+### Option B: build it yourself
+
+This works for any Ubuntu kernel whose source package is published. You need:
 
 - Ubuntu with its own kernel (the build needs the matching `linux-source` package and `linux-headers`). Other distributions would need changes to the build step.
 - Docker. The module is built inside a throwaway `ubuntu:resolute` container, so the host needs no compiler.
 - Network access for the build (it downloads the kernel source package and installs a toolchain inside the container).
 - Root for installing.
 
-## Install
-
 ```bash
-git clone <this repository> && cd intel-3165-ble-quirk
+git clone https://github.com/carefulcomputer/intel-3165-ble-quirk && cd intel-3165-ble-quirk
 sudo scripts/intel3165-quirk setup --live
 ```
 
 `setup` copies the tool to `/usr/local/lib/intel-3165-ble-quirk/`, installs a hook that rebuilds the module after kernel upgrades, builds the module for the running kernel, checks it, installs it and turns the switch on through `/etc/modprobe.d/intel-3165-ble-quirk.conf`. With `--live` it then reloads the Bluetooth modules so you do not need a reboot. `bluetooth.service` stops for a few seconds while that happens.
 
-Check the result:
+### Check the result
 
 ```bash
 scripts/intel3165-quirk status
 cat /sys/module/bluetooth/parameters/le_force_7_5ms     # prints Y
-journalctl -k | grep le_force_7_5ms                     # one line per connection update
+journalctl -k | grep "quirk conn update"                # one line per connection update
 ```
 
 ## Safety checks built into the build
@@ -109,7 +140,7 @@ The build refuses to produce a module unless all of these hold, and says which o
 
 ## Kernel upgrades
 
-A module built for one kernel does not load on another. When Ubuntu installs the headers for a new kernel, the hook in `/etc/kernel/header_postinst.d/` starts a background build and install for that kernel and writes to `/var/log/intel-3165-ble-quirk.log`. The hook never fails the package installation. If the build cannot finish (for example the source package is not published yet), the stock module runs on the new kernel and the log says why. Run `sudo intel3165-quirk build <kernel>` and `sudo intel3165-quirk install <kernel>` by hand to retry.
+A module built for one kernel does not load on another, so the prebuilt module in `prebuilt/` stops applying after a kernel update. When Ubuntu installs the headers for a new kernel, the hook in `/etc/kernel/header_postinst.d/` starts a background build and install for that kernel and writes to `/var/log/intel-3165-ble-quirk.log`. The hook never fails the package installation. The hook builds from source, so it needs Docker even if you first installed the prebuilt module. If the build cannot finish (for example the source package is not published yet), the stock module runs on the new kernel and the log says why. Run `sudo intel3165-quirk build <kernel>` and `sudo intel3165-quirk install <kernel>` by hand to retry.
 
 After such a kernel upgrade, check `intel3165-quirk status`. Until the module is rebuilt, the stall problem is back.
 

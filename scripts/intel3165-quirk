@@ -3,7 +3,8 @@
 #   intel3165-quirk build   [KVER]                        build and check the module (needs docker, the kernel headers and network)
 #   intel3165-quirk install [KVER] [--module F --sha256 S]  (root) put the module in /lib/modules/KVER/updates and enable the switch
 #   intel3165-quirk live                                  (root) reload the Bluetooth modules now so the installed module is used without a reboot
-#   intel3165-quirk setup   [--live]                      (root) install this tool, the kernel upgrade hook, then build/install for the running kernel
+#   intel3165-quirk setup   [--prebuilt] [--live]         (root) install this tool, the kernel upgrade hook, then build (or with --prebuilt use the module shipped in prebuilt/) and install for the running kernel
+#   intel3165-quirk verify-prebuilt [KVER]                check whether the shipped prebuilt module fits this machine (no root)
 #   intel3165-quirk status                                show what is running and what is installed
 #   intel3165-quirk remove                                (root) remove the module and the switch (a reload or reboot then returns to stock)
 # Nothing here ever touches the stock module file. Removing the installed copy and running depmod always returns to stock.
@@ -110,10 +111,29 @@ cmd_live() {
   log "PASS: patched module running, le_force_7_5ms=Y, hci0 powered"
 }
 
+cmd_verify_prebuilt() {
+  local KVER=${1:-$(uname -r)} D info want_pkg have_pkg vm sb
+  D="$HERE/../prebuilt/$KVER"
+  [ -f "$D/bluetooth.ko" ] || die "no prebuilt module for kernel $KVER. Prebuilt in this repository: $(ls "$HERE/../prebuilt" 2>/dev/null | tr '\n' ' '). Build it from source instead (intel3165-quirk build)"
+  info="$D/BUILD-INFO.txt"
+  [ "$(uname -m)" = "$(sed -n 's/^architecture=//p' "$info")" ] || die "architecture $(uname -m) differs from the prebuilt module ($(sed -n 's/^architecture=//p' "$info"))"
+  want_pkg=$(sed -n 's/^kernel_package_version=//p' "$info")
+  have_pkg=$(dpkg-query -W -f='${Version}' "linux-image-$KVER" 2>/dev/null) || die "linux-image-$KVER is not an installed Ubuntu kernel package"
+  [ "$want_pkg" = "$have_pkg" ] || die "kernel package version differs: the prebuilt module is for $want_pkg, this machine has $have_pkg"
+  ( cd "$D" && sha256sum -c SHA256 >/dev/null 2>&1 ) || die "the checksum of $D/bluetooth.ko does not match $D/SHA256"
+  vm=$(modinfo -F vermagic "$D/bluetooth.ko")
+  case "$vm" in "$KVER "*) ;; *) die "vermagic of the module ('$vm') does not start with $KVER";; esac
+  sb=$(mokutil --sb-state 2>/dev/null || echo "unknown")
+  case "$sb" in *enabled*) die "Secure Boot is on and the prebuilt module is unsigned, the kernel would refuse it. Turn Secure Boot off or sign the module yourself";; esac
+  log "the prebuilt module fits this machine: kernel $KVER ($have_pkg), $(uname -m), checksum ok, Secure Boot: ${sb#SecureBoot }"
+}
+
 cmd_setup() {
   need_root
-  local live=""; [ "${1:-}" = "--live" ] && live=1
+  local live="" pre="" a
+  for a in "$@"; do case "$a" in --live) live=1;; --prebuilt) pre=1;; *) die "unknown option $a";; esac; done
   local KVER; KVER=$(uname -r)
+  [ -z "$pre" ] || cmd_verify_prebuilt "$KVER"
   install -d -m 755 "$PREFIX/patch" "$PREFIX/etc"
   install -m 755 "$HERE/intel3165-quirk" "$PREFIX/intel3165-quirk"
   install -m 755 "$HERE/container-build.sh" "$PREFIX/container-build.sh"
@@ -121,8 +141,13 @@ cmd_setup() {
   install -m 644 "$HERE/../etc/intel-3165-ble-quirk.conf" "$PREFIX/etc/intel-3165-ble-quirk.conf"
   install -D -m 755 "$HERE/../hooks/zz-intel3165-quirk" "$HOOK"
   log "tool installed in $PREFIX, kernel upgrade hook in $HOOK"
-  if [ ! -f "$WORK/$KVER/out/bluetooth.ko" ]; then cmd_build "$KVER"; fi
-  cmd_install "$KVER"
+  if [ -n "$pre" ]; then
+    local D="$HERE/../prebuilt/$KVER"
+    cmd_install "$KVER" --module "$D/bluetooth.ko" --sha256 "$(cut -d' ' -f1 "$D/SHA256")"
+  else
+    if [ ! -f "$WORK/$KVER/out/bluetooth.ko" ]; then cmd_build "$KVER"; fi
+    cmd_install "$KVER"
+  fi
   [ -z "$live" ] || cmd_live
   cmd_status
 }
@@ -153,6 +178,7 @@ case "${1:-}" in
   install) shift; cmd_install "$@";;
   live) cmd_live;;
   setup) shift; cmd_setup "$@";;
+  verify-prebuilt) shift; cmd_verify_prebuilt "$@";;
   status) cmd_status;;
   remove) cmd_remove;;
   *) sed -n '2,10p' "$0"; exit 2;;
