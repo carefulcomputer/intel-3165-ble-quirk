@@ -98,7 +98,7 @@ sudo scripts/intel3165-quirk setup --prebuilt --live
 
 `setup --prebuilt` runs the same fit check first and refuses to continue if anything differs. Everything after that is the same as for a self-built module (see "Safety checks" below).
 
-**What the binary is.** It was built by this repository's own build script from Ubuntu's `linux-source-7.0.0` version `7.0.0-44.44` plus [patch/le-force-7_5ms.diff](patch/le-force-7_5ms.diff), inside an `ubuntu:resolute` container with gcc 15.2.0. Running `scripts/intel3165-quirk build` on a matching machine produces a file with the same SHA-256. The corresponding source under the GPL is that Ubuntu source package (`apt-get download linux-source-7.0.0=7.0.0-44.44`) with the patch applied.
+**What the binary is.** It was built by this repository's own build script from Ubuntu's `linux-source-7.0.0` version `7.0.0-44.44` plus [patch/le-force-7_5ms.diff](patch/le-force-7_5ms.diff), inside an `ubuntu:resolute` container with gcc 15.2.0. Running `QUIRK_BUILD=docker scripts/intel3165-quirk build` on a matching machine produces a file with the same SHA-256. A native build gives the same code, with the same size and `srcversion`, and differs only in the 20 byte build ID note (it is derived from the build directory path), so its checksum is different. That is expected. The corresponding source under the GPL is that Ubuntu source package (`apt-get download linux-source-7.0.0=7.0.0-44.44`) with the patch applied.
 
 **A word of caution.** A kernel module runs with full privileges. The checksum only proves the file is the one published here, not that it is safe. If you do not want to run a binary from a stranger, use option B and compare the SHA-256 you get with the one in `SHA256`.
 
@@ -107,8 +107,8 @@ sudo scripts/intel3165-quirk setup --prebuilt --live
 This works for any Ubuntu kernel whose source package is published. You need:
 
 - Ubuntu with its own kernel (the build needs the matching `linux-source` package and `linux-headers`). Other distributions would need changes to the build step.
-- Docker. The module is built inside a throwaway `ubuntu:resolute` container, so the host needs no compiler.
-- Network access for the build (it downloads the kernel source package and installs a toolchain inside the container).
+- A way to compile. Either install the build tools on the machine (`sudo apt install gcc make dwarves patch binutils zstd kmod python3 libelf1t64`, about 150 MB) or have Docker. The tool builds natively when the tools are present and otherwise falls back to a throwaway `ubuntu:resolute` container, so the host needs no compiler in that case. Force one with `QUIRK_BUILD=native` or `QUIRK_BUILD=docker`.
+- Network access for the build (it downloads the kernel source package, and the Docker path also installs a toolchain inside the container).
 - Root for installing.
 
 ```bash
@@ -140,7 +140,7 @@ The build refuses to produce a module unless all of these hold, and says which o
 
 ## Kernel upgrades
 
-A module built for one kernel does not load on another, so the prebuilt module in `prebuilt/` stops applying after a kernel update. When Ubuntu installs the headers for a new kernel, the hook in `/etc/kernel/header_postinst.d/` starts a background build and install for that kernel and writes to `/var/log/intel-3165-ble-quirk.log`. The hook never fails the package installation. The hook builds from source, so it needs Docker even if you first installed the prebuilt module. If the build cannot finish (for example the source package is not published yet), the stock module runs on the new kernel and the log says why. Run `sudo intel3165-quirk build <kernel>` and `sudo intel3165-quirk install <kernel>` by hand to retry.
+A module built for one kernel does not load on another, so the prebuilt module in `prebuilt/` stops applying after a kernel update. When Ubuntu installs the headers for a new kernel, the hook in `/etc/kernel/header_postinst.d/` starts a background build and install for that kernel and writes to `/var/log/intel-3165-ble-quirk.log`. The hook never fails the package installation. The hook builds from source, so it needs the build tools or Docker even if you first installed the prebuilt module. If the build cannot finish (for example the source package is not published yet), the stock module runs on the new kernel and the log says why. Run `sudo intel3165-quirk build <kernel>` and `sudo intel3165-quirk install <kernel>` by hand to retry.
 
 After such a kernel upgrade, check `intel3165-quirk status`. Until the module is rebuilt, the stall problem is back.
 
