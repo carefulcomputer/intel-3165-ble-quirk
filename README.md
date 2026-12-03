@@ -51,7 +51,9 @@ A full-time scan (LE or classic inquiry) works because it shares the radio and c
 
 ## What the patch does
 
-It adds one module parameter, `le_force_7_5ms`, to the kernel's `bluetooth` module (file `net/bluetooth/hci_conn.c`). It is off by default and then changes nothing. When it is on, every LE connection update that the host sends asks for 7.5 ms instead of what the device asked for. The patch is in [patch/le-force-7_5ms.diff](patch/le-force-7_5ms.diff) and is about 15 lines.
+It adds one module parameter, `le_force_7_5ms`, to the kernel's `bluetooth` module (file `net/bluetooth/hci_conn.c`). It is off by default and then changes nothing. When it is on, every LE connection update that the host sends asks for 7.5 ms instead of what the device asked for. The patch is in [patch/le-force-7_5ms.diff](patch/le-force-7_5ms.diff).
+
+It also adds a second parameter, `le_scan_disable_ok` (file `net/bluetooth/hci_event.c`), also off by default. This adapter sometimes stops scanning without the kernel noticing. The kernel still believes a scan is running, tries to switch it off, and the adapter answers "Command Disallowed" because it is not scanning. The kernel treats that answer as a failure, so its scan flag never clears, every later attempt fails the same way (`Opcode 0x200c failed: -16`, `Unable to disable scanning: -16`, every 10 seconds) and scanning in applications fails until the driver is reloaded. With `le_scan_disable_ok` on, an answer of "Command Disallowed" to a scan disable counts as success, because the scan is off, which is what was asked. The kernel already does the same for Inquiry Cancel. The log line is `Ignoring error of LE Set Scan Enable (disable) command`. See [docs/FINDINGS.md](docs/FINDINGS.md) section 7.
 
 Only the one module is replaced. The stock file is never touched. The replacement goes into `/lib/modules/<kernel>/updates/`, which the module loader prefers.
 
@@ -62,6 +64,7 @@ Only the one module is replaced. The stock file is never touched. The replacemen
 - Devices: two units of the same BLE device (Silicon Labs radio, vendor GATT service 0xfd56). Nothing else.
 - With the switch on and no scan: 10 connections of 3 full reads each, 30 of 30 passed, 12,833 packets, no adapter reset in between, 1.0 to 1.3 seconds per read.
 - Two connections held open at the same time for 12 minutes with no scan: no stall.
+- Scan disable fix: a test build that leaves the kernel scan flag set on purpose reproduced the `-16` loop (about 11 seconds after one swallowed scan disable). With `le_scan_disable_ok` on, the same test logged `Ignoring error of LE Set Scan Enable (disable) command` and no loop followed. What first makes the adapter stop scanning in normal use was not found.
 
 ## What was not tested
 
@@ -123,6 +126,7 @@ sudo scripts/intel3165-quirk setup --live
 ```bash
 scripts/intel3165-quirk status
 cat /sys/module/bluetooth/parameters/le_force_7_5ms     # prints Y
+cat /sys/module/bluetooth/parameters/le_scan_disable_ok # prints Y
 journalctl -k | grep "quirk conn update"                # one line per connection update
 ```
 

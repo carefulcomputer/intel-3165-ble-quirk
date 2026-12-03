@@ -1,5 +1,5 @@
---- ctl/hci_conn.c	2026-11-06 01:39:04.000000000 +0000
-+++ pat/hci_conn.c	2026-12-02 05:55:42.139116683 +0000
+--- ctl/hci_conn.c	2026-12-02 16:54:40.066531873 -0800
++++ pat/hci_conn.c	2026-12-02 16:54:40.163533672 -0800
 @@ -26,6 +26,7 @@
  /* Bluetooth HCI connection handling. */
  
@@ -35,3 +35,52 @@
  	hci_dev_lock(hdev);
  
  	params = hci_conn_params_lookup(hdev, &conn->dst, conn->dst_type);
+--- ctl/hci_event.c	2026-12-02 16:54:40.072233351 -0800
++++ pat/hci_event.c	2026-12-02 16:54:40.205979093 -0800
+@@ -25,6 +25,7 @@
+ 
+ /* Bluetooth HCI event handling. */
+ 
++#include <linux/moduleparam.h>
+ #include <linux/unaligned.h>
+ #include <linux/crypto.h>
+ #include <crypto/algapi.h>
+@@ -1799,6 +1800,12 @@
+ 	hci_dev_unlock(hdev);
+ }
+ 
++/* Off by default (stock behaviour). When on, a Command Disallowed answer to an LE scan disable counts as
++ * success, see hci_cc_le_set_scan_enable().
++ */
++static bool le_scan_disable_ok;
++module_param(le_scan_disable_ok, bool, 0644);
++
+ static u8 hci_cc_le_set_scan_enable(struct hci_dev *hdev, void *data,
+ 				    struct sk_buff *skb)
+ {
+@@ -1807,10 +1814,24 @@
+ 
+ 	bt_dev_dbg(hdev, "status 0x%2.2x", rp->status);
+ 
++	cp = hci_sent_cmd_data(hdev, HCI_OP_LE_SET_SCAN_ENABLE);
++
++	/* Some controllers (seen on an Intel Wireless 3165, 8087:0a2a) stop
++	 * scanning on their own and then answer a scan disable with Command
++	 * Disallowed. The scan is off, which is what the host asked for, so
++	 * this should not be treated as an error: HCI_LE_SCAN would stay set
++	 * and every later disable would fail the same way, leaving discovery
++	 * stuck. Same idea as Inquiry Cancel above.
++	 */
++	if (le_scan_disable_ok && rp->status == HCI_ERROR_COMMAND_DISALLOWED &&
++	    cp && cp->enable == LE_SCAN_DISABLE) {
++		bt_dev_warn(hdev, "Ignoring error of LE Set Scan Enable (disable) command");
++		rp->status = 0x00;
++	}
++
+ 	if (rp->status)
+ 		return rp->status;
+ 
+-	cp = hci_sent_cmd_data(hdev, HCI_OP_LE_SET_SCAN_ENABLE);
+ 	if (!cp)
+ 		return rp->status;
+ 

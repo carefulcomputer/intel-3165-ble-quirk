@@ -131,7 +131,8 @@ cmd_live() {
   hci_wait || { revert; die "hci0 did not come up with the new module, stock restored"; }
   [ "$(cat /sys/module/bluetooth/srcversion)" = "$want" ] || { revert; die "the running module is not the installed one, stock restored"; }
   [ "$(cat /sys/module/bluetooth/parameters/le_force_7_5ms 2>/dev/null)" = "Y" ] || { revert; die "the switch le_force_7_5ms is not on, stock restored"; }
-  log "PASS: patched module running, le_force_7_5ms=Y, hci0 powered"
+  [ "$(cat /sys/module/bluetooth/parameters/le_scan_disable_ok 2>/dev/null)" = "Y" ] || { revert; die "the switch le_scan_disable_ok is not on, stock restored"; }
+  log "PASS: patched module running, le_force_7_5ms=Y, le_scan_disable_ok=Y, hci0 powered"
 }
 
 cmd_verify_prebuilt() {
@@ -180,6 +181,7 @@ cmd_status() {
   echo "running kernel:       $KVER"
   echo "running srcversion:   $(cat /sys/module/bluetooth/srcversion 2>/dev/null || echo 'bluetooth not loaded')"
   echo "switch (running):     $(cat /sys/module/bluetooth/parameters/le_force_7_5ms 2>/dev/null || echo 'not present, this is the stock module')"
+  echo "scan fix (running):   $(cat /sys/module/bluetooth/parameters/le_scan_disable_ok 2>/dev/null || echo 'not present, this is the stock module')"
   echo "modprobe would load:  $(modinfo -k "$KVER" -n bluetooth 2>/dev/null)"
   echo "installed for $KVER:  $([ -f /lib/modules/$KVER/updates/bluetooth.ko ] && echo yes || echo no)"
   echo "switch config:        $([ -f $CONF ] && cat $CONF | grep -v '^#' || echo none)"

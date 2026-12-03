@@ -60,8 +60,21 @@ The patch makes the host send 7.5 ms on every LE connection update while a modul
 - LE features: only encryption. No data length extension.
 - HCI/LMP version 4.2, firmware patch 32, "Legacy ROM 2.5 revision 1.0 build 3 week 17 2014".
 
+## 7. Scanning stuck after a refused scan disable
+
+Seen twice in one day on the same machine (kernel log, repeating every 10 s): `Opcode 0x200c failed: -16`, `Unable to disable scanning: -16`, `stop background scanning failed: -16`. Opcode 0x200c is LE Set Scan Enable and -16 is HCI status 0x0c, Command Disallowed. Afterwards BlueZ answers every Start Discovery with Busy or InProgress, and only a driver reload clears it.
+
+- The kernel sets its scan flag when an enable succeeds and clears it only when a disable succeeds. A disable that fails leaves the flag set, and the kernel only sends a disable while the flag is set.
+- This adapter answers a disable with Command Disallowed when it is already not scanning (measured with raw commands). So once the adapter and the flag disagree, the disagreement is permanent.
+- Reproduced on purpose with a test module that leaves the flag set after one successful disable. The `-16` loop started about 11 seconds later, matching the real events.
+- Fast scan restarts are not the trigger: 11,627 restart cycles in 25 minutes (about 1.4 days at the normal rate of one every 10.75 s) produced no mismatch.
+- With `le_scan_disable_ok` on, the same test logged `Ignoring error of LE Set Scan Enable (disable) command` and no loop followed.
+
+Not found: what first makes the adapter stop scanning, or the kernel miss the completion, in normal use.
+
 ## Open questions
 
 - Why the adapter loses a buffer on a full burst (firmware, not visible from outside).
 - Whether other devices are affected, and how they react to a forced 7.5 ms interval.
 - Whether longer holds than 12 minutes stay healthy.
+- What first desynchronises the adapter and the kernel scan flag (section 7).
